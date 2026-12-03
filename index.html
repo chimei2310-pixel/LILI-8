@@ -2519,6 +2519,7 @@
                     let nameColIdx = -1;
                     let roleColIdx = -1;
                     let day1ColIdx = -1;
+                    let dateHeaderRowIdx = -1;
                     for (let r = 0; r < Math.min(rows.length, 6); r++) {
                         const row = rows[r] || [];
                         for (let c = 0; c < row.length; c++) {
@@ -2531,6 +2532,7 @@
                             }
                             if ((cellStr === '1' || cellStr === '1日') && day1ColIdx === -1) {
                                 day1ColIdx = c;
+                                dateHeaderRowIdx = r;
                             }
                         }
                         if (nameColIdx !== -1 && day1ColIdx !== -1) break;
@@ -2541,6 +2543,25 @@
                     }
                     if (roleColIdx === -1 && nameColIdx > 0) {
                         roleColIdx = nameColIdx - 1;
+                    }
+
+                    // 解析獨立在日期列上方的特殊標記列（例如：月會 / 休診 / 半天等），同時相容舊版寫在同一格的格式
+                    const parsedDateNotes = {};
+                    if (day1ColIdx !== -1) {
+                        const noteRow = dateHeaderRowIdx > 0 ? (rows[dateHeaderRowIdx - 1] || []) : null;
+                        const dateRow = dateHeaderRowIdx >= 0 ? (rows[dateHeaderRowIdx] || []) : null;
+                        for (let d = 0; d < daysCount; d++) {
+                            const colIdx = day1ColIdx + d;
+                            let noteVal = noteRow ? String(noteRow[colIdx] || '').trim() : '';
+                            if (!noteVal && dateRow) {
+                                const dCell = String(dateRow[colIdx] || '').trim();
+                                const m = dCell.match(/^\d+\((.+)\)$/);
+                                if (m) noteVal = m[1].trim();
+                            }
+                            if (noteVal && !['休六天數', '休日天數', '班別', '姓名', '星期', '休假天數', '小夜天數', '上六小夜', '上日小夜'].includes(noteVal)) {
+                                parsedDateNotes[String(d + 1)] = noteVal;
+                            }
+                        }
                     }
 
                     const parsedSchedule = {};
@@ -2593,6 +2614,7 @@
                         month: targetMonth,
                         scheduleMap: parsedSchedule,
                         rolesMap: parsedRoles,
+                        dateNotesMap: parsedDateNotes,
                         matchedStaffNames
                     };
 
@@ -2600,12 +2622,15 @@
                         .filter(s => !parsedSchedule[s.id])
                         .map(s => `${s.role ? s.role + ' ' : ''}${s.name}`);
 
+                    const noteSummaryList = Object.entries(parsedDateNotes).map(([dayNum, text]) => `${dayNum}日(${text})`);
+
                     document.getElementById('excelImportPreviewBox').classList.remove('hidden');
                     const footerEl = document.getElementById('excelImportFooterActions');
                     if (footerEl) footerEl.classList.remove('hidden');
                     document.getElementById('previewMatchBadge').textContent = `已匹配 ${matchedStaffNames.length} / ${appState.staffDirectory.length} 人`;
                     document.getElementById('previewMatchedNames').innerHTML =
                         `<div class="text-emerald-800 font-bold mb-1">✔ 成功讀取同仁（${matchedStaffNames.length}人）：${matchedStaffNames.join('、')}</div>` +
+                        (noteSummaryList.length > 0 ? `<div class="text-indigo-700 font-bold mb-1">📌 偵測到日期特殊標記（${noteSummaryList.length}筆）：${noteSummaryList.join('、')}</div>` : '') +
                         (missing.length > 0 ? `<div class="text-rose-600 font-bold">⚠ 尚未匹配同仁（${missing.length}人）：${missing.join('、')}</div>` : '');
                 } catch (err) {
                     console.error(err);
@@ -2626,7 +2651,7 @@
 
         window.applyPendingExcelToMainScreen = function () {
             if (!requireLoggedIn() || !isCurrentUserManager() || !appState.pendingExcelImport) return;
-            const { year, month, scheduleMap, rolesMap } = appState.pendingExcelImport;
+            const { year, month, scheduleMap, rolesMap, dateNotesMap } = appState.pendingExcelImport;
             const ymKey = getYMKey(year, month);
 
             appState.selectedYear = year;
@@ -2638,18 +2663,26 @@
             if (rolesMap && Object.keys(rolesMap).length > 0) {
                 appState.monthlyRoles[ymKey] = rolesMap;
             }
+            if (dateNotesMap && Object.keys(dateNotesMap).length > 0) {
+                appState.monthlyDateNotes[ymKey] = { ...(appState.monthlyDateNotes[ymKey] || {}), ...dateNotesMap };
+            }
             appState.monthlyScheduleConfirmed[ymKey] = false;
 
             resetPendingExcelPreview();
             closeModal('excelImportModal');
             renderAll();
-            showToast(`已將 ${year}年${month}月 班表與班別職稱帶入主畫面，請核對無誤後按「儲存正確班表」完成建檔`, 'info');
+            showToast(`已將 ${year}年${month}月 班表、職稱與日期標記帶入主畫面，請核對無誤後按「儲存正確班表」完成建檔`, 'info');
         };
 
         window.openClearMonthModal = function () {
             if (!requireLoggedIn() || !isCurrentUserManager()) return;
-            document.getElementById('clearMonthConfirmText').textContent =
-                `確定要清空「${appState.selectedYear}年${appState.selectedMonth}月」目前畫面上的排班表資料嗎？清空後該月份排班表將直接隱藏，方便您重新匯入正確檔案。`;
+            const ymKey = getYMKey();
+            if (!appState.monthlySchedules[ymKey] || Object.keys(appState.monthlySchedules[ymKey]).length === 0) {
+                showToast('目前選擇的月份已經是空白狀態', 'info');
+                return;
+            }
+            document.getElementById('clearMonthConfirmText').innerHTML =
+                `確定要清空 <strong class="text-rose-700">${appState.selectedYear}年${appState.selectedMonth}月</strong> 的所有排班資料嗎？清空後畫面將恢復為空白狀態，方便重新匯入正確 Excel 班表。`;
             openModal('clearMonthConfirmModal');
         };
 
@@ -2692,17 +2725,20 @@
             }
 
             const daysCount = getDaysInMonth(year, month);
+            // 第 1 列：獨立特殊標記列（月會/休診/半天等）；第 2 列：日期列；第 3 列：星期列
+            const noteRow = ['', '', '', ''];
             const head1 = ['休六天數', '休日天數', '班別', '姓名'];
             const head2 = ['', '', '', '星期'];
             for (let d = 1; d <= daysCount; d++) {
-                const note = getDateNote(year, month, d);
-                head1.push(note ? `${d}(${note})` : d);
+                noteRow.push(getDateNote(year, month, d) || '');
+                head1.push(d);
                 head2.push(getWeekdayLabel(year, month, d));
             }
+            noteRow.push('', '', '', '');
             head1.push('休假天數', '小夜天數', '上六小夜', '上日小夜');
             head2.push('', '', '', '');
 
-            const aoa = [head1, head2];
+            const aoa = [noteRow, head1, head2];
             appState.staffDirectory.forEach(staff => {
                 const effectiveRole = (appState.monthlyRoles[ymKey]?.[staff.id] !== undefined)
                     ? appState.monthlyRoles[ymKey][staff.id]
@@ -2737,7 +2773,7 @@
             const wb = XLSX.utils.book_new();
             XLSX.utils.book_append_sheet(wb, ws, `${year}年${month}月排班表`);
             XLSX.writeFile(wb, `醫療服務組排班表_${year}年${month}月.xlsx`);
-            showToast(`已成功匯出「醫療服務組排班表_${year}年${month}月.xlsx」`, 'success');
+            showToast(`已成功匯出「醫療服務組排班表_${year}年${month}月.xlsx」（特殊標記獨立列）`, 'success');
         };
 
         // ==================== 班表異動歷史紀錄檔 ====================
