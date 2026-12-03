@@ -2474,14 +2474,17 @@
             const daysCount = getDaysInMonth(year, month);
             const ymKey = getYMKey(year, month);
 
+            // 第 1 列：日期上方獨立特殊標記列（月會/休診/半天等）；第 2 列：日期列；第 3 列：星期列
+            const noteRow = ['', '', '', ''];
             const row1 = ['休六天數', '休日天數', '班別', '姓名'];
             const row2 = ['', '', '', '星期'];
             for (let d = 1; d <= daysCount; d++) {
+                noteRow.push(getDateNote(year, month, d) || '');
                 row1.push(d);
                 row2.push(getWeekdayLabel(year, month, d));
             }
 
-            const aoa = [row1, row2];
+            const aoa = [noteRow, row1, row2];
             appState.staffDirectory.forEach(s => {
                 const effectiveRole = (appState.monthlyRoles[ymKey]?.[s.id] !== undefined)
                     ? appState.monthlyRoles[ymKey][s.id]
@@ -2495,7 +2498,7 @@
             const wb = XLSX.utils.book_new();
             XLSX.utils.book_append_sheet(wb, ws, `${year}年${month}月班表`);
             XLSX.writeFile(wb, `醫療服務組排班匯入標準範本_${year}年${month}月.xlsx`);
-            showToast(`已下載 ${year}年${month}月 標準匯入範本（不含人事號）`, 'success');
+            showToast(`已下載 ${year}年${month}月 標準匯入範本（含上方獨立註記列）`, 'success');
         };
 
         window.handleExcelUpload = function (event) {
